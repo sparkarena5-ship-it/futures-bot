@@ -200,7 +200,7 @@ class FuturesBotEngine:
         self.running = False
         self.dry_run = True
         self.worker_thread = None
-        self.exchange = ccxt.binanceusdm({"enableRateLimit": True, "timeout": 12000, "options": {"defaultType": "future"}})
+        self.exchange = ccxt.binanceusdm({"enableRateLimit": True, "timeout": 10000, "options": {"defaultType": "future"}})
         self.markets_loaded = False
         self.strategy_names = list(STRATEGY_COINS.keys())
         self.selected_strategy = self.strategy_names[0]
@@ -214,9 +214,7 @@ class FuturesBotEngine:
         }
         self._load_state()
         for s in self.strategy_names:
-            self.append_log("Engine initialized on server.", s)
-        if os.environ.get("BOT_AUTO_START", "1").strip().lower() not in ("0", "false", "no"):
-            self.start()
+            self.append_log("Ready. Click Start to run scanner.", s)
 
     def _load_state(self):
         if not os.path.exists(self.state_path):
@@ -272,25 +270,25 @@ class FuturesBotEngine:
     def start(self):
         with self.lock:
             if self.running:
-                return {"ok": True}
+                return {"ok": True, "running": True}
             self.running = True
             self.stop_event.clear()
         for s in self.strategy_names:
-            self.append_log("Bot started on server.", s)
+            self.append_log("Bot started.", s)
         self.worker_thread = threading.Thread(target=self._bot_loop, daemon=True)
         self.worker_thread.start()
-        return {"ok": True}
+        return {"ok": True, "running": True}
 
     def stop(self):
         with self.lock:
             if not self.running:
-                return {"ok": True}
+                return {"ok": True, "running": False}
             self.stop_event.set()
             self.running = False
             self._save_state_locked()
         for s in self.strategy_names:
             self.append_log("Bot stopped.", s)
-        return {"ok": True}
+        return {"ok": True, "running": False}
 
     def set_strategy(self, s: str):
         with self.lock:
@@ -298,13 +296,13 @@ class FuturesBotEngine:
                 return {"ok": False}
             self.selected_strategy = s
             self._save_state_locked()
-        return {"ok": True}
+        return {"ok": True, "strategy": s}
 
     def set_dry_run(self, v: bool):
         with self.lock:
             self.dry_run = bool(v)
             self._save_state_locked()
-        return {"ok": True}
+        return {"ok": True, "dry_run": self.dry_run}
 
     def close_trade(self, coin: str, strat: str = None):
         with self.lock:
@@ -499,8 +497,8 @@ HTML = """<!DOCTYPE html>
     <div>
       <select id="strat" onchange="post('/api/strategy',{strategy:this.value})"></select>
       <label style="margin:0 8px;color:#f59e0b;"><input type="checkbox" id="dry" onchange="post('/api/dry-run',{dry_run:this.checked})" checked /> Dry-Run</label>
-      <button onclick="post('/api/start')">Start</button>
-      <button onclick="post('/api/stop')">Stop</button>
+      <button id="btnStart" type="button" onclick="post('/api/start')">Start</button>
+      <button id="btnStop" type="button" onclick="post('/api/stop')">Stop</button>
     </div>
   </div>
   <div class="kpis">
@@ -519,7 +517,8 @@ HTML = """<!DOCTYPE html>
     const fmt = n => (n >= 0 ? '+$' : '-$') + Math.abs(n).toFixed(2);
     async function post(u, b={}) {
       try {
-        await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)});
+        const r = await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)});
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         await tick();
       } catch (e) {
         document.getElementById('lg').textContent = 'Action error: ' + e;
@@ -543,7 +542,7 @@ HTML = """<!DOCTYPE html>
         document.getElementById('up').textContent = fmt(d.unrealized_pnl);
         document.getElementById('rp').textContent = fmt(d.realized_pnl);
         document.getElementById('sc').innerHTML = d.scanner.map(r => `<tr><td>${r.coin}</td><td>${r.price}</td><td>${r.indicator}</td><td>${r.filter}</td><td>${r.signal}</td><td>${r.status}</td><td>${r.updated}</td></tr>`).join('');
-        document.getElementById('ps').innerHTML = d.positions.length ? d.positions.map(p => `<tr><td>${p.coin}</td><td>${p.side}</td><td>${p.entry}</td><td>${p.liq_price}</td><td>${p.current}</td><td class="${p.live_pnl_num>=0?'pos':'neg'}">${p.live_pnl}</td><td>${p.peak_pnl}</td><td>${p.trail_lock}</td><td><button onclick="post('/api/close-trade',{coin:'${p.coin}'})">Close</button></td></tr>`).join('') : `<tr><td colspan="9">No open positions</td></tr>`;
+        document.getElementById('ps').innerHTML = d.positions.length ? d.positions.map(p => `<tr><td>${p.coin}</td><td>${p.side}</td><td>${p.entry}</td><td>${p.liq_price}</td><td>${p.current}</td><td class="${p.live_pnl_num>=0?'pos':'neg'}">${p.live_pnl}</td><td>${p.peak_pnl}</td><td>${p.trail_lock}</td><td><button type="button" onclick="post('/api/close-trade',{coin:'${p.coin}'})">Close</button></td></tr>`).join('') : `<tr><td colspan="9">No open positions</td></tr>`;
         document.getElementById('lg').textContent = d.logs.length ? d.logs.join('\n') : 'No logs yet.';
       } catch (e) {
         document.getElementById('st').textContent = 'ERROR';
@@ -560,6 +559,11 @@ HTML = """<!DOCTYPE html>
 @app.route("/")
 def index():
     return render_template_string(HTML)
+
+
+@app.route("/health")
+def health():
+    return jsonify({"ok": True})
 
 
 @app.route("/logo.svg")
