@@ -101,7 +101,7 @@ class StrategyLogManager:
                 w.writerow(row)
 
 
-def resolve_usdm_symbol(exchange: ccxt.Exchange, raw_symbol: str) -> str:
+def resolve_symbol(exchange: ccxt.Exchange, raw_symbol: str) -> str:
     if not getattr(exchange, "markets", None):
         exchange.load_markets()
     cleaned = raw_symbol.strip().upper()
@@ -200,8 +200,13 @@ class FuturesBotEngine:
         self.running = False
         self.dry_run = True
         self.worker_thread = None
-        self.exchange = ccxt.binanceusdm({"enableRateLimit": True, "timeout": 10000, "options": {"defaultType": "future"}})
-        self.markets_loaded = False
+        self.exchanges = [
+            ("binanceusdm", ccxt.binanceusdm({"enableRateLimit": True, "timeout": 10000, "options": {"defaultType": "future"}})),
+            ("bybit", ccxt.bybit({"enableRateLimit": True, "timeout": 10000, "options": {"defaultType": "linear"}})),
+            ("okx", ccxt.okx({"enableRateLimit": True, "timeout": 10000, "options": {"defaultType": "swap"}})),
+        ]
+        self.active_exchange_name = None
+        self.loaded_exchanges = set()
         self.strategy_names = list(STRATEGY_COINS.keys())
         self.selected_strategy = self.strategy_names[0]
         self.strategy_states = {
@@ -376,25 +381,40 @@ class FuturesBotEngine:
             self.strategy_states[strat]["scanner_rows"][coin]["prev_dir"] = sd
         return p, sig, {"price": f"{p:.4f}", "indicator": f"Fib0.618 {f618:.4f}", "filter": f"EMA50 {ema:.4f} ({'UP' if td == 1 else 'DN'})"}
 
+    def _fetch_coin_df(self, coin: str):
+        ordered = list(self.exchanges)
+        if self.active_exchange_name:
+            ordered.sort(key=lambda item: 0 if item[0] == self.active_exchange_name else 1)
+        last_err = None
+        for ex_name, ex in ordered:
+            try:
+                if ex_name not in self.loaded_exchanges:
+                    ex.load_markets()
+                    self.loaded_exchanges.add(ex_name)
+                sym = resolve_symbol(ex, coin)
+                ohlcv = ex.fetch_ohlcv(sym, timeframe=TIMEFRAME, limit=150)
+                if ohlcv and len(ohlcv) >= 30:
+                    if self.active_exchange_name != ex_name:
+                        self.active_exchange_name = ex_name
+                        for s in self.strategy_names:
+                            self.append_log(f"Using market data source: {ex_name}", s)
+                    df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
+                    df["dt"] = pd.to_datetime(df["timestamp"], unit="ms")
+                    return df
+            except Exception as e:
+                last_err = f"{ex_name}: {str(e)[:90]}"
+        raise RuntimeError(last_err or "All exchanges failed")
+
     def _bot_loop(self):
         while not self.stop_event.is_set():
             try:
-                if not self.markets_loaded:
-                    self.exchange.load_markets()
-                    self.markets_loaded = True
-                    for s in self.strategy_names:
-                        self.append_log("Binance USD-M markets loaded.", s)
                 coins = sorted({c for cs in STRATEGY_COINS.values() for c in cs})
                 dfs = {}
                 for c in coins:
                     if self.stop_event.is_set():
                         break
                     try:
-                        ohlcv = self.exchange.fetch_ohlcv(resolve_usdm_symbol(self.exchange, c), timeframe=TIMEFRAME, limit=150)
-                        if ohlcv and len(ohlcv) >= 30:
-                            df = pd.DataFrame(ohlcv, columns=["timestamp", "open", "high", "low", "close", "volume"])
-                            df["dt"] = pd.to_datetime(df["timestamp"], unit="ms")
-                            dfs[c] = df
+                        dfs[c] = self._fetch_coin_df(c)
                     except Exception as e:
                         self.append_log(f"[{c}] Fetch error: {str(e)[:120]}")
 
