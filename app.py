@@ -1,6 +1,4 @@
-import base64
 import csv
-import io
 import json
 import os
 import threading
@@ -39,12 +37,11 @@ TRADE_CSV_COLUMNS = [
 ]
 
 SVG_LOGO = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect x="4" y="4" width="56" height="56" rx="12" fill="#111827" stroke="#38bdf8" stroke-width="2.5"/>
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="#111827" stroke="#38bdf8" stroke-width="3"/>
   <polyline points="13,44 25,32 35,37 51,19" fill="none" stroke="#22c55e" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
   <polygon points="51,19 42,20 49,28" fill="#22c55e"/>
-  <circle cx="13" cy="44" r="4" fill="#38bdf8"/>
+  <circle cx="13" cy="44" r="4.5" fill="#38bdf8"/>
 </svg>"""
-LOGO_DATA_URI = "data:image/svg+xml;base64," + base64.b64encode(SVG_LOGO.encode("utf-8")).decode("ascii")
 
 
 def safe_slug(name: str) -> str:
@@ -216,6 +213,8 @@ class FuturesBotEngine:
             for s, cs in STRATEGY_COINS.items()
         }
         self._load_state()
+        for s in self.strategy_names:
+            self.append_log("Engine initialized on server.", s)
         if os.environ.get("BOT_AUTO_START", "1").strip().lower() not in ("0", "false", "no"):
             self.start()
 
@@ -259,7 +258,10 @@ class FuturesBotEngine:
 
     def append_log(self, msg: str, strategy: str = None):
         strat = strategy or self.selected_strategy
-        self.log_manager.write_event(strat, msg)
+        try:
+            self.log_manager.write_event(strat, msg)
+        except Exception:
+            pass
         line = f"[{datetime.now().strftime('%H:%M:%S')}] {msg}"
         with self.lock:
             st = self.strategy_states.get(strat)
@@ -382,6 +384,8 @@ class FuturesBotEngine:
                 if not self.markets_loaded:
                     self.exchange.load_markets()
                     self.markets_loaded = True
+                    for s in self.strategy_names:
+                        self.append_log("Binance USD-M markets loaded.", s)
                 coins = sorted({c for cs in STRATEGY_COINS.values() for c in cs})
                 dfs = {}
                 for c in coins:
@@ -394,7 +398,7 @@ class FuturesBotEngine:
                             df["dt"] = pd.to_datetime(df["timestamp"], unit="ms")
                             dfs[c] = df
                     except Exception as e:
-                        self.append_log(f"[{c}] Fetch error: {e}")
+                        self.append_log(f"[{c}] Fetch error: {str(e)[:120]}")
 
                 changed = False
                 for s, cs in STRATEGY_COINS.items():
@@ -438,7 +442,7 @@ class FuturesBotEngine:
                     with self.lock:
                         self._save_state_locked()
             except Exception as e:
-                self.append_log(f"Loop error: {e}")
+                self.append_log(f"Loop error: {str(e)[:140]}")
             for _ in range(50):
                 if self.stop_event.is_set():
                     break
@@ -469,16 +473,13 @@ HTML = """<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#0f172a" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-title" content="15m Futures Bot" />
   <link rel="icon" type="image/svg+xml" href="/logo.svg" />
-  <link rel="apple-touch-icon" href="/logo.svg" />
   <title>15m Futures Bot</title>
   <style>
     body { margin: 0; font-family: Arial, sans-serif; background: #0f172a; color: #e2e8f0; }
     .bar { background: #111827; padding: 12px 16px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; border-bottom: 1px solid #1e293b; }
     .brand { display: flex; align-items: center; gap: 10px; color: #38bdf8; font-weight: 700; }
-    .brand img { width: 32px; height: 32px; border-radius: 8px; }
+    .brand img { width: 32px; height: 32px; border-radius: 8px; display: block; }
     .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; padding: 12px 16px; }
     .kpi { background: #1e293b; padding: 10px 12px; border-radius: 8px; border: 1px solid #334155; }
     .wrap { padding: 0 16px 20px; display: flex; flex-direction: column; gap: 14px; }
@@ -489,12 +490,12 @@ HTML = """<!DOCTYPE html>
     button, select { padding: 6px 10px; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #fff; cursor: pointer; }
     .pos { color: #22c55e; font-weight: 700; }
     .neg { color: #ef4444; font-weight: 700; }
-    .logs { background: #020617; padding: 10px; height: 200px; overflow-y: auto; border-radius: 8px; font-family: monospace; font-size: 12px; white-space: pre-wrap; }
+    .logs { background: #020617; padding: 10px; height: 220px; overflow-y: auto; border-radius: 8px; font-family: monospace; font-size: 12px; white-space: pre-wrap; border: 1px solid #1e293b; }
   </style>
 </head>
 <body>
   <div class="bar">
-    <div class="brand"><img id="brandLogo" alt="Logo" /><span id="title">15m Futures Bot</span></div>
+    <div class="brand"><img src="/logo.svg" alt="Logo" /><span id="title">15m Futures Bot</span></div>
     <div>
       <select id="strat" onchange="post('/api/strategy',{strategy:this.value})"></select>
       <label style="margin:0 8px;color:#f59e0b;"><input type="checkbox" id="dry" onchange="post('/api/dry-run',{dry_run:this.checked})" checked /> Dry-Run</label>
@@ -512,32 +513,48 @@ HTML = """<!DOCTYPE html>
   <div class="wrap">
     <div class="tbox"><table><thead><tr><th>Coin</th><th>Price</th><th>Indicator</th><th>Filter</th><th>Signal</th><th>Status</th><th>Updated</th></tr></thead><tbody id="sc"></tbody></table></div>
     <div class="tbox"><table><thead><tr><th>Coin</th><th>Side</th><th>Entry</th><th>Liq</th><th>Current</th><th>Live PnL</th><th>Peak</th><th>Trail</th><th>Action</th></tr></thead><tbody id="ps"></tbody></table></div>
-    <div class="logs" id="lg"></div>
+    <div class="logs" id="lg">Connecting to server...</div>
   </div>
   <script>
     const fmt = n => (n >= 0 ? '+$' : '-$') + Math.abs(n).toFixed(2);
-    document.getElementById('brandLogo').src = "__LOGO_URI__";
-    async function post(u, b={}) { await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)}); tick(); }
+    async function post(u, b={}) {
+      try {
+        await fetch(u, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(b)});
+        await tick();
+      } catch (e) {
+        document.getElementById('lg').textContent = 'Action error: ' + e;
+      }
+    }
     async function tick() {
-      const d = await (await fetch('/api/state')).json();
-      const s = document.getElementById('strat');
-      if (!s.options.length) d.strategies.forEach(x => { const o = document.createElement('option'); o.value = x; o.textContent = x; s.appendChild(o); });
-      s.value = d.selected_strategy;
-      document.getElementById('dry').checked = d.dry_run;
-      document.getElementById('st').textContent = d.running ? 'RUNNING' : 'STOPPED';
-      document.getElementById('op').textContent = `${d.open_count} / ${d.max_open_trades}`;
-      document.getElementById('lq').textContent = d.liquidations;
-      document.getElementById('up').textContent = fmt(d.unrealized_pnl);
-      document.getElementById('rp').textContent = fmt(d.realized_pnl);
-      document.getElementById('sc').innerHTML = d.scanner.map(r => `<tr><td>${r.coin}</td><td>${r.price}</td><td>${r.indicator}</td><td>${r.filter}</td><td>${r.signal}</td><td>${r.status}</td><td>${r.updated}</td></tr>`).join('');
-      document.getElementById('ps').innerHTML = d.positions.length ? d.positions.map(p => `<tr><td>${p.coin}</td><td>${p.side}</td><td>${p.entry}</td><td>${p.liq_price}</td><td>${p.current}</td><td class="${p.live_pnl_num>=0?'pos':'neg'}">${p.live_pnl}</td><td>${p.peak_pnl}</td><td>${p.trail_lock}</td><td><button onclick="post('/api/close-trade',{coin:'${p.coin}'})">Close</button></td></tr>`).join('') : `<tr><td colspan="9">No open positions</td></tr>`;
-      document.getElementById('lg').textContent = d.logs.join('\n');
+      try {
+        const res = await fetch('/api/state');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const d = await res.json();
+        const s = document.getElementById('strat');
+        if (s.options.length !== d.strategies.length) {
+          s.innerHTML = '';
+          d.strategies.forEach(x => { const o = document.createElement('option'); o.value = x; o.textContent = x; s.appendChild(o); });
+        }
+        s.value = d.selected_strategy;
+        document.getElementById('dry').checked = d.dry_run;
+        document.getElementById('st').textContent = d.running ? 'RUNNING' : 'STOPPED';
+        document.getElementById('op').textContent = `${d.open_count} / ${d.max_open_trades}`;
+        document.getElementById('lq').textContent = d.liquidations;
+        document.getElementById('up').textContent = fmt(d.unrealized_pnl);
+        document.getElementById('rp').textContent = fmt(d.realized_pnl);
+        document.getElementById('sc').innerHTML = d.scanner.map(r => `<tr><td>${r.coin}</td><td>${r.price}</td><td>${r.indicator}</td><td>${r.filter}</td><td>${r.signal}</td><td>${r.status}</td><td>${r.updated}</td></tr>`).join('');
+        document.getElementById('ps').innerHTML = d.positions.length ? d.positions.map(p => `<tr><td>${p.coin}</td><td>${p.side}</td><td>${p.entry}</td><td>${p.liq_price}</td><td>${p.current}</td><td class="${p.live_pnl_num>=0?'pos':'neg'}">${p.live_pnl}</td><td>${p.peak_pnl}</td><td>${p.trail_lock}</td><td><button onclick="post('/api/close-trade',{coin:'${p.coin}'})">Close</button></td></tr>`).join('') : `<tr><td colspan="9">No open positions</td></tr>`;
+        document.getElementById('lg').textContent = d.logs.length ? d.logs.join('\n') : 'No logs yet.';
+      } catch (e) {
+        document.getElementById('st').textContent = 'ERROR';
+        document.getElementById('lg').textContent = 'Dashboard fetch error: ' + e;
+      }
     }
     tick(); setInterval(tick, 1500);
   </script>
 </body>
 </html>
-""".replace("__LOGO_URI__", LOGO_DATA_URI)
+"""
 
 
 @app.route("/")
