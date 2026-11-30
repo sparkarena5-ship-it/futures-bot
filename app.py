@@ -465,7 +465,7 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 bot_engine = FuturesBotEngine(os.path.join(BASE_DIR, "runtime_data"))
 app = Flask(__name__)
 
-HTML = """<!DOCTYPE html>
+HTML = r"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
