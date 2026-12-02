@@ -1,5 +1,7 @@
 __pycache__/
 *.py[cod]
-.env
 runtime_data/
 *.log
+.venv/
+venv/
+.env
